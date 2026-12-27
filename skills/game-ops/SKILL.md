@@ -1,7 +1,7 @@
 ---
 name: game-ops
 description: >
-  启动和操作网易 Minecraft 基岩版测试游戏：用大果喵工具箱后台启动存档、多开客户端联机测试，
+  启动和操作网易 Minecraft 基岩版测试游戏：用大果喵工具箱后台启动存档，默认沿用该存档上次的启动方式，支持多开客户端联机测试，
   默认通过 MCP 定向操作游戏，不抢占桌面鼠标、键盘或焦点。支持执行代码、看日志、热重载、
   查 UI 树、截图、模拟点击、控制玩家移动/放方块/打怪和性能分析。
   当用户提到启动游戏、进存档、多开、联机测试、连接游戏、执行游戏内代码、热重载、
@@ -33,16 +33,29 @@ description: >
 
 | 需求 | 做法 |
 |---|---|
-| 进某个存档测试 | `launch_world(instanceId, requestId, worldId, background: true)`，用户只说名字时按 `list_worlds` 的 `name` 匹配 |
+| 进某个存档测试 | `launch_world(instanceId, requestId, worldId, mode: "last", background: true)`，用户只说名字时按 `list_worlds` 的 `name` 匹配 |
 | 本地多人测试 | 复用或启动房主，等房主就绪后用 `launch_joined_client(instanceId, requestId, playerName, hostSessionId, background: true)`。每个来宾使用不同的玩家名和新的 `requestId` |
 | 只停在主菜单 | `launch_client(instanceId, requestId, playerName, mode, background: true)`，`mode` 选 `blank`、`debug` 或 `profile`。仅 `profile` 模式另传 `list_projects` 或 `list_launch_profiles` 查到的 `profileId` |
 | 要一份干净副本再测（会改坏存档的测试） | `clone_world(instanceId, requestId, worldId, name, confirmed: true)`，只能复制已停止的存档，模组源码不复制 |
 | 导入外部存档 | 先 `inspect_world_source(source)` 只读检查，再 `import_world(..., mode: copy, confirmed: true)`；`linked` 会直接用原目录，用户明确要才用 |
 | 改了贴图、JSON 资源后启动前自查 | `validate_world_assets(worldId)`：扫描坏 PNG、空资源路径和引用，不启动、不改文件 |
 
+### 存档启动方式
+
+先核对 `toolbox_status.capabilities.worldLaunchModes` 为 `["profile", "quick", "last"]`，并确认 `launch_world` 和 `preview_world_launch` 的 schema 支持 `mode`。旧服务或旧连接缺少支持时，提示切换到新版工具箱并重新连接 MCP。不要省略参数试开或把按配置启动当作沿用上次方式。
+
+两项工具的 `mode` 都可选，默认值为 `"last"`。**用户未指定方式时，AI 显式传 `mode: "last"`**，包括启动多人测试房主和关闭游戏后重新启动。需要只读预览时用 `preview_world_launch(worldId, mode: "last")`，用户指定方式时预览与启动传相同的模式。
+
+- `mode: "last"` 按 `list_worlds` 中该存档的 `lastLaunchMode`（`profile` 或 `quick`）选择来源。仅当它为 `null` 时，工具箱按 `hasQuickTest` 判断，有已保存的快速测试勾选就用 `quick`，否则用 `profile`。
+- `mode: "profile"` 使用该存档当前绑定的启动配置，与桌面工具箱的普通“启动”按钮一致。
+- `mode: "quick"` 按原顺序复用该存档上次保存的快速测试勾选。桌面“快速测试”保存勾选，不改配置绑定。`hasQuickTest: true` 时 `quickTestModIds` 是数组，`[]` 表示已保存空清单。`hasQuickTest: false` 时为 `null`，指定 `quick` 会报错。
+
+所选来源缺失或失效时，说明具体原因，禁止自行切换模式、删减勾选或改写绑定和配置。已运行的存档先核对实际方式，方式不符时说明差异，不重复启动。
+
 ### 取得启动结果，再核实就绪
 
-- `launch_world` 或 `launch_client` 返回 `pending: true` 时，**用原工具、原 instanceId、原 requestId 和完全相同的其余参数继续查询**，直到返回 `client` 或明确错误。可看 `toolbox_status` 的 `pendingStarts` 和 `hostVerification` 了解进度。
+- `launch_world` 或 `launch_client` 返回 `pending: true` 时，**用原工具、原 instanceId、原 requestId 和完全相同的其余参数继续查询**，包括原 `mode` 和 `background`，直到返回 `client` 或明确错误。可看 `toolbox_status` 的 `pendingStarts` 和 `hostVerification` 了解进度。
+- 启动存档后，对照 `launch_world` 返回的 `client` 和 `list_clients` 核对实际 `launchMode`（`profile` 或 `quick`）与 `quickTest`。复用已有房主时直接查 `list_clients`。若 `launchHistoryError` 非空，说明启动器已创建，但本次方式未能保存。继续核实当前会话并告知用户，不重复启动。
 - 拿到 `client` 后用 `list_clients` 核对目标和实际后台状态。后台启动需要内置 MCDK，若不支持就说明原因，不能自行改为前台启动。只停在主菜单时不等世界就绪。`blank` 不带调试模组。
 - 需要进世界时用 `wait_client_ready(sessionId, generation, timeoutMs: 60000)`。连接中的 `generation` 若为 `null`，等待时省略此参数，操作前再查有效代次。**`game_ready` 只表示调试状态**，要看 `ready: true` 并核实世界、玩家和当前 UI。超时先用 `client_readiness` 看 `blockers`，仍在加载时可继续等待，最多 2~3 轮。
 - 来宾还要轮询 `list_clients`，只有 `autoJoin.phase: joined` 才算入房成功。`needs_attention` 需用户手动处理，**不要换 requestId 重开**。
@@ -88,7 +101,7 @@ description: >
 - **只有小改动才热更新**。只改了函数内部几行逻辑，且没碰注册、事件监听、`__init__`、模块级变量、存档读写时才考虑。先查自动热更新日志和运行值，已生效的改动不要再手动热更，避免重复执行。
 - 地图自带行为包用工具箱的 `scripts`。需要逐模块回执时，用 `reload_client(action: mcdk_scripts)` 精确重载 MCDK 已跟踪、已导入且有改动的 Python 模块，核对返回的模块名和失败堆栈。不要连续调用两种热更新。拿不准就按默认重载。
 - **只改 UI JSON** 时可以用 `jsonui_debugger` 的 `/reload-ui`。涉及 Python 绑定一起改时按默认重载。
-- 新增或删除模组、改 manifest 或调整启动配置的模组列表后，若启动来源发生变化，`reload_client` 会拒绝。请用户在工具箱保存后按最新配置重启。
+- `reload_client` 在当前会话内重载，不重新选择启动方式。新增或删除模组、改 manifest 或调整模组列表导致启动来源变化时，工具箱会拒绝重载。说明原因并核实配置或快速测试勾选已保存。需要且获准重启时，按第 6 节确认原客户端已关闭，再按第 2 节用新的 `requestId` 启动同一存档，默认传 `mode: "last"`。
 - 多开时按 `sharedSources` 核实共用源码和需要刷新的客户端，逐个重载。
 - 重载后重新 `list_clients` 核对 `generation`。`world` 和 `addons` 请求被接收后仍要确认已重新进入世界，再用日志和游戏内回读验证改动。
 
